@@ -19,6 +19,7 @@ import {
 } from '@/services/entries-service';
 import { getGroups } from '@/services/groups-service';
 import { getPeople } from '@/services/people-service';
+import { findReplicas, shiftCompetencia } from '@/utils/entry-replicas';
 import { competenciaToDateOnly, formatCompetencia, formatCompetenciaLabel, formatCurrencyBRL, parseDecimalBRL } from '@/utils/format';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -30,7 +31,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 type Grouped = {
   grupo: string;
@@ -57,6 +58,7 @@ type EntryUpdateInput = {
   data?: string;
   observacao?: string;
   conferido?: boolean;
+  replicaIds?: string[];
 };
 
 export function MovimentacoesPage() {
@@ -151,6 +153,7 @@ export function MovimentacoesPage() {
       observacao?: string;
     }) => {
       const createdEntries = [];
+      const replicacaoId = input.competencias.length > 1 ? crypto.randomUUID() : null;
       for (const itemCompetencia of input.competencias) {
         const createdEntry = await createEntry(httpClient, {
           personId: input.personId,
@@ -158,6 +161,7 @@ export function MovimentacoesPage() {
           grupo: input.grupo,
           valor: input.valor,
           observacao: input.observacao ?? null,
+          replicacaoId,
         });
         createdEntries.push(createdEntry);
       }
@@ -172,7 +176,7 @@ export function MovimentacoesPage() {
 
   const deleteEntryMutation = useMutation({
     mutationFn: (id: string) => deleteEntry(httpClient, id),
-    onSuccess: async () => queryClient.invalidateQueries({ queryKey: ['entries', selectedPersonId, competencia] }),
+    onSuccess: async () => queryClient.invalidateQueries({ queryKey: ['entries'] }),
   });
 
   const updateEntryMutation = useMutation({
@@ -184,6 +188,7 @@ export function MovimentacoesPage() {
         data: input.data ?? null,
         observacao: input.observacao ?? null,
         conferido: input.conferido ?? false,
+        replicaIds: input.replicaIds,
       }),
     onSuccess: async () => queryClient.invalidateQueries({ queryKey: ['entries'] }),
   });
@@ -476,6 +481,9 @@ function NovaMovimentacao(props: {
   const [observacao, setObservacao] = useState('');
   const parsedValor = parseDecimalBRL(valor);
 
+  const valorRef = useRef<HTMLInputElement>(null);
+  const refocusValorRef = useRef(false);
+
   const canSubmit =
     !props.disabled &&
     personId &&
@@ -484,8 +492,30 @@ function NovaMovimentacao(props: {
     parsedValor !== null &&
     parsedValor > 0;
 
+  // O campo é desabilitado durante a gravação e perde o foco; devolve para o próximo valor.
+  useEffect(() => {
+    if (props.disabled || !refocusValorRef.current) return;
+    refocusValorRef.current = false;
+    valorRef.current?.focus();
+  }, [props.disabled]);
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    refocusValorRef.current = document.activeElement === valorRef.current;
+    props.onCreate({
+      personId,
+      competencias,
+      grupo: grupo.trim(),
+      valor: parsedValor ?? 0,
+      observacao: observacao.trim() ? observacao.trim() : undefined,
+    });
+    setValor('');
+    setObservacao('');
+  };
+
   return (
-    <div className="flex flex-col gap-3">
+    <form className="flex flex-col gap-3" onSubmit={handleSubmit}>
       <CompetenciaMultiSelect
         value={competencias}
         onChange={setCompetencias}
@@ -538,6 +568,7 @@ function NovaMovimentacao(props: {
 
         <div className="w-full min-w-0">
           <Input
+            ref={valorRef}
             label="Valor (R$)"
             inputMode="decimal"
             placeholder="0,00"
@@ -560,27 +591,17 @@ function NovaMovimentacao(props: {
         </div>
 
         <Button
+          type="submit"
           variant="primary"
           className="w-full sm:w-auto shrink-0"
           loading={props.disabled}
           disabled={!canSubmit}
-          onClick={() => {
-            props.onCreate({
-              personId,
-              competencias,
-              grupo: grupo.trim(),
-              valor: parsedValor ?? 0,
-              observacao: observacao.trim() ? observacao.trim() : undefined,
-            });
-            setValor('');
-            setObservacao('');
-          }}
         >
           <Plus size={16} />
           Adicionar{competencias.length > 1 ? ` (${competencias.length})` : ''}
         </Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -771,14 +792,57 @@ function EntryRow(props: {
     return names;
   }, [groupsQuery.data, props.entry.grupo]);
 
-  const competencia = props.entry.competencia;
+  const originalCompetencia = props.entry.competencia.slice(0, 7);
+  const [competencia, setCompetencia] = useState(originalCompetencia);
+  const [moveReplicas, setMoveReplicas] = useState(true);
+  const isCompetenciaValid = /^\d{4}-(0[1-9]|1[0-2])$/.test(competencia);
+  const competenciaChanged = isCompetenciaValid && competencia !== originalCompetencia;
   const parsedValor = parseDecimalBRL(valor);
+
+  // As réplicas ficam em outros meses, fora do filtro da tela.
+  const personEntriesQuery = useQuery({
+    queryKey: ['entries', 'replicas', props.entry.personId],
+    queryFn: () => getEntries(httpClient, { personId: props.entry.personId }),
+    enabled: isEditing && competenciaChanged,
+  });
+  const replicas = useMemo(
+    () => findReplicas(props.entry, personEntriesQuery.data ?? []),
+    [personEntriesQuery.data, props.entry],
+  );
+  const isReplicasReady = !competenciaChanged || (personEntriesQuery.isSuccess && !personEntriesQuery.isFetching);
+
+  const formatMonths = (months: string[]) => [...months].sort().map(formatCompetenciaLabel).join(', ');
+  const currentMonths = [originalCompetencia, ...replicas.map(r => r.competencia.slice(0, 7))];
+  const nextMonths = currentMonths.map(month => shiftCompetencia(month, originalCompetencia, competencia));
+
+  const startEditing = () => {
+    setGrupo(props.entry.grupo);
+    setValor(String(props.entry.valor));
+    setData(props.entry.data ?? '');
+    setObservacao(props.entry.observacao ?? '');
+    setCompetencia(originalCompetencia);
+    setMoveReplicas(true);
+    setIsEditing(true);
+  };
 
   if (isEditing) {
     return (
-      <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 sm:p-4">
+      <div className="shrink-0 bg-gray-50 border border-gray-200 rounded-lg p-3 sm:p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-          <div className="w-full min-w-0 sm:col-span-2 lg:col-span-1">
+          <div className="w-full min-w-0">
+            <label htmlFor={`competencia-${props.entry.id}`} className="block text-xs font-semibold text-gray-500 mb-1.5">
+              Competência
+            </label>
+            <input
+              id={`competencia-${props.entry.id}`}
+              type="month"
+              className="h-9 px-3 rounded border border-gray-200 bg-white text-sm w-full outline-none focus:border-[#006666] focus:shadow-[0_0_0_3px_rgba(0,102,102,0.10)]"
+              value={competencia}
+              onChange={e => setCompetencia(e.target.value)}
+              disabled={props.disabled}
+            />
+          </div>
+          <div className="w-full min-w-0">
             <label className="block text-xs font-semibold text-gray-500 mb-1.5">Grupo</label>
             <select
               className="h-9 pl-3 pr-8 rounded border border-gray-200 bg-white text-sm w-full outline-none focus:border-[#006666] focus:shadow-[0_0_0_3px_rgba(0,102,102,0.10)] appearance-none"
@@ -820,17 +884,41 @@ function EntryRow(props: {
             />
           </div>
         </div>
+        {competenciaChanged && personEntriesQuery.isError ? (
+          <p className="m-0 mt-3 text-xs font-semibold text-[#D32F2F]">
+            Não foi possível verificar as réplicas deste lançamento. Tente novamente.
+          </p>
+        ) : null}
+        {competenciaChanged && isReplicasReady && replicas.length > 0 ? (
+          <label className="flex items-start gap-2 mt-3 text-xs text-gray-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={moveReplicas}
+              onChange={e => setMoveReplicas(e.target.checked)}
+              disabled={props.disabled}
+              className="h-4 w-4 shrink-0 rounded border-gray-300 accent-[#006666]"
+            />
+            <span>
+              <span className="font-semibold">Mover também as réplicas ({currentMonths.length} meses no total)</span>
+              <br />
+              De: {formatMonths(currentMonths)}
+              <br />
+              Para: {formatMonths(nextMonths)}
+            </span>
+          </label>
+        ) : null}
         <div className="flex flex-col sm:flex-row gap-2 mt-3">
           <Button
             variant="primary"
             size="sm"
             className="w-full sm:w-auto"
-            loading={props.disabled}
-            disabled={!grupo.trim() || parsedValor === null || parsedValor <= 0}
+            loading={props.disabled || (competenciaChanged && personEntriesQuery.isFetching)}
+            disabled={!isCompetenciaValid || !isReplicasReady || !grupo.trim() || parsedValor === null || parsedValor <= 0}
             onClick={() => {
               props.onUpdate({
                 id: props.entry.id,
-                competencia,
+                competencia: competenciaToDateOnly(competencia),
+                replicaIds: competenciaChanged && moveReplicas ? replicas.map(r => r.id) : undefined,
                 grupo: grupo.trim(),
                 valor: parsedValor ?? 0,
                 data: data || undefined,
@@ -884,7 +972,7 @@ function EntryRow(props: {
     <>
       <button
         type="button"
-        onClick={() => setIsEditing(true)}
+        onClick={startEditing}
         disabled={props.disabled}
         className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         title="Editar"
@@ -904,7 +992,7 @@ function EntryRow(props: {
   );
 
   return (
-    <div className="relative bg-white border border-gray-200 rounded-lg px-3 sm:px-4 py-3 group hover:border-gray-300 transition-colors overflow-hidden">
+    <div className="relative shrink-0 bg-white border border-gray-200 rounded-lg px-3 sm:px-4 py-3 group hover:border-gray-300 transition-colors overflow-hidden">
       {/* Mobile layout */}
       <div className="flex flex-col gap-3 sm:hidden">
         <div className="min-w-0">
