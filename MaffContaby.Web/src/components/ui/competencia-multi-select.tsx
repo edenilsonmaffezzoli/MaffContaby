@@ -54,7 +54,7 @@ function YearSection(props: {
   disabled?: boolean;
 }) {
   return (
-    <section className="border border-gray-100 rounded-lg overflow-hidden">
+    <section className="shrink-0 border border-gray-100 rounded-lg overflow-hidden">
       <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-100">
         <h3 className="m-0 text-sm font-semibold text-gray-800">{props.year}</h3>
       </div>
@@ -276,7 +276,7 @@ export function CompetenciaMultiSelect({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="self-start"
+                    className="self-start shrink-0"
                     onClick={handleAddFutureYear}
                   >
                     <Plus size={14} />

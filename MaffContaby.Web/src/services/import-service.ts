@@ -20,6 +20,7 @@ export type EntryDto = {
   observacao: string | null;
   data: string | null;
   conferido: boolean;
+  replicacaoId?: string | null;
 };
 export type PromptDto = {
   id: string;

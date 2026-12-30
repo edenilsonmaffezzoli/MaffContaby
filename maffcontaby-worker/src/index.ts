@@ -43,6 +43,8 @@ type EntryDto = {
   observacao: string | null;
   data: string | null;
   conferido: boolean;
+  /** Identifica lançamentos criados juntos em várias competências. */
+  replicacaoId?: string | null;
 };
 
 type PromptDto = {
@@ -160,6 +162,15 @@ function addMonths(dateStr: string, delta: number) {
   const yy = d.getUTCFullYear();
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   return `${yy}-${mm}-01`;
+}
+
+/** Diferença em meses entre duas competências (yyyy-MM ou yyyy-MM-dd); null se alguma for inválida. */
+function diffMonths(from: string, to: string) {
+  const pattern = /^(\d{4})-(0[1-9]|1[0-2])(?:-\d{2})?$/;
+  const a = from.match(pattern);
+  const b = to.match(pattern);
+  if (!a || !b) return null;
+  return (Number(b[1]) - Number(a[1])) * 12 + (Number(b[2]) - Number(a[2]));
 }
 
 function filterEntries(db: DbSnapshot, params: ReportParams) {
@@ -565,6 +576,7 @@ async function readDb(env: Env): Promise<DbSnapshot> {
           observacao?: unknown;
           data?: unknown;
           conferido?: unknown;
+          replicacaoId?: unknown;
         };
 
         const valoresSum =
@@ -587,6 +599,7 @@ async function readDb(env: Env): Promise<DbSnapshot> {
           observacao: typeof e.observacao === 'string' ? e.observacao : null,
           data: typeof e.data === 'string' ? e.data : null,
           conferido: Boolean(e.conferido),
+          replicacaoId: typeof e.replicacaoId === 'string' && e.replicacaoId.trim() ? e.replicacaoId.trim() : null,
         };
       })
       .filter(e => e.personId && e.competencia && e.grupo);
@@ -1445,6 +1458,8 @@ export default {
           observacao: body?.observacao ?? null,
           data: body?.data ?? null,
           conferido: Boolean(body?.conferido),
+          replicacaoId:
+            typeof body?.replicacaoId === 'string' && body.replicacaoId.trim() ? body.replicacaoId.trim() : null,
         };
         db.entries.push(entry);
         await writeDb(env, db);
@@ -1492,7 +1507,9 @@ export default {
       if (idx < 0) return withCors(notFound());
 
       if (method === 'PUT') {
-        const body = (await request.json().catch(() => null)) as Partial<EntryDto> | null;
+        const body = (await request.json().catch(() => null)) as
+          | (Partial<EntryDto> & { replicaIds?: unknown })
+          | null;
         const competencia = body?.competencia?.trim();
         const grupo = body?.grupo?.trim();
         const valor = body?.valor;
@@ -1509,6 +1526,16 @@ export default {
           data: body?.data ?? db.entries[idx].data ?? null,
           conferido: typeof body?.conferido === 'boolean' ? body.conferido : Boolean(db.entries[idx].conferido),
         };
+        // Desloca as réplicas pela mesma quantidade de meses, na mesma gravação.
+        const delta = diffMonths(db.entries[idx].competencia, updated.competencia);
+        const replicaIds = new Set(Array.isArray(body?.replicaIds) ? body.replicaIds : []);
+        if (delta && replicaIds.size > 0) {
+          db.entries = db.entries.map(entry =>
+            entry.id !== id && entry.personId === updated.personId && replicaIds.has(entry.id)
+              ? { ...entry, competencia: addMonths(entry.competencia, delta) }
+              : entry,
+          );
+        }
         db.entries[idx] = updated;
         await writeDb(env, db);
         return withCors(text('', { status: 204 }));

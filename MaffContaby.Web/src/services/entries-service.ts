@@ -9,6 +9,8 @@ export type EntryDto = {
   observacao: string | null;
   data: string | null;
   conferido: boolean;
+  /** Identifica lançamentos criados juntos em várias competências. */
+  replicacaoId?: string | null;
 };
 
 export async function getEntries(
@@ -21,7 +23,14 @@ export async function getEntries(
 
 export async function createEntry(
   httpClient: AxiosInstance,
-  request: { personId: string; competencia: string; grupo: string; valor: number; observacao?: string | null },
+  request: {
+    personId: string;
+    competencia: string;
+    grupo: string;
+    valor: number;
+    observacao?: string | null;
+    replicacaoId?: string | null;
+  },
 ) {
   const { data } = await httpClient.post<EntryDto>('/api/entries', request);
   return data;
@@ -30,7 +39,16 @@ export async function createEntry(
 export async function updateEntry(
   httpClient: AxiosInstance,
   id: string,
-  request: { competencia: string; grupo: string; valor: number; data?: string | null; observacao?: string | null; conferido?: boolean },
+  request: {
+    competencia: string;
+    grupo: string;
+    valor: number;
+    data?: string | null;
+    observacao?: string | null;
+    conferido?: boolean;
+    /** Réplicas que devem ser deslocadas junto quando a competência mudar. */
+    replicaIds?: string[];
+  },
 ) {
   await httpClient.put(`/api/entries/${id}`, request);
 }
